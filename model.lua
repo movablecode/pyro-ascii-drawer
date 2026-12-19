@@ -658,15 +658,14 @@ function Doc:render_grid(opts)
     }
 end
 
-function Doc:render_ascii(opts)
-    local g = self:render_grid(opts)
-    if not g.min_x then return "" end
+local function grid_to_ascii(cells, min_x, min_y, max_x, max_y)
+    if not min_x then return "" end
     local lines = {}
-    for y = g.min_y, g.max_y do
+    for y = min_y, max_y do
         local row = {}
         local last_non_space = 0
-        for x = g.min_x, g.max_x do
-            local c = g.cells[key(x, y)]
+        for x = min_x, max_x do
+            local c = cells[key(x, y)]
             local ch = c and c.ch or " "
             row[#row + 1] = ch
             if ch ~= " " then last_non_space = #row end
@@ -674,6 +673,71 @@ function Doc:render_ascii(opts)
         lines[#lines + 1] = table.concat(row, "", 1, last_non_space)
     end
     return table.concat(lines, "\n")
+end
+
+-- Compute bounding box { min_x, min_y, max_x, max_y, w, h } for a single shape.
+function M.shape_bbox(s)
+    if type(s) ~= "table" then return nil end
+    local min_x, min_y, max_x, max_y
+    if s.type == "Rect" then
+        min_x = s.x
+        min_y = s.y
+        max_x = s.x + s.w - 1
+        max_y = s.y + s.h - 1
+    elseif s.type == "Line" or s.type == "Arrow" then
+        min_x = math.min(s.x1, s.x2)
+        max_x = math.max(s.x1, s.x2)
+        min_y = math.min(s.y1, s.y2)
+        max_y = math.max(s.y1, s.y2)
+    elseif s.type == "Text" then
+        local len = s.text and #s.text or 0
+        if len == 0 then return nil end
+        min_x = s.x
+        min_y = s.y
+        max_x = s.x + len - 1
+        max_y = s.y
+    else
+        return nil
+    end
+    return {
+        min_x = min_x,
+        min_y = min_y,
+        max_x = max_x,
+        max_y = max_y,
+        w = max_x - min_x + 1,
+        h = max_y - min_y + 1,
+    }
+end
+
+function Doc:shape_bbox(id)
+    local s = self:find_shape(id)
+    if not s then return nil end
+    return M.shape_bbox(s)
+end
+
+function Doc:selected_bbox()
+    if not self.selected_id then return nil end
+    return self:shape_bbox(self.selected_id)
+end
+
+-- Render a single shape into its own bounding-box ASCII string.
+-- Returns txt, bbox (or "", nil if shape not found / empty).
+function Doc:render_shape_ascii(id, opts)
+    opts = opts or {}
+    local unicode = (opts.unicode ~= false)
+    local s = self:find_shape(id)
+    if not s then return "", nil end
+    local bbox = M.shape_bbox(s)
+    if not bbox then return "", nil end
+    local grid = {}
+    draw_shape(grid, s, unicode, false)
+    local txt = grid_to_ascii(grid, bbox.min_x, bbox.min_y, bbox.max_x, bbox.max_y)
+    return txt, bbox
+end
+
+function Doc:render_ascii(opts)
+    local g = self:render_grid(opts)
+    return grid_to_ascii(g.cells, g.min_x, g.min_y, g.max_x, g.max_y)
 end
 
 -- ---- .dio JSON Export / Import (asciiflow.com compatible) -----------------

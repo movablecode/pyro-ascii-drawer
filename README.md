@@ -21,10 +21,29 @@ The drawer is a real editor tab rendered in the terminal grid — same fonts, sa
 ## Features
 
 - **Grid drawing:** rectangle, line, arrow, free text, select/move/delete — ASCIIFlow toolset
+- **Clear selection & focus:** selected shapes render in reverse-video sky blue (`\x1b[7;38;2;90;200;255m`) so they stand out immediately; in mouse mode the cursor cell shows a subtle underline/dot indicator without intrusive block inversion
+- **Copy to clipboard & paste:** `c` / `Ctrl+C` copies the selected shape's bounding box (or the whole canvas when nothing is selected) to the system clipboard and internal storage; `v` / `Ctrl+V` pastes directly into the active editor buffer
 - **Mouse-first, keyboard-complete:** on pyro 0.7.0+ the tab subscribes to `pyro.term.on_mouse` (press/drag/release to draw and move, wheel to pan); on older pyro it degrades to full keyboard control automatically — nothing breaks
 - **Import to editor:** `i` in the drawer (or the insert command) renders the whole canvas and inserts it at the active editor cursor
+- **Always-visible hint bar:** permanent bottom shortcut strip (`1:Sel 2:Box ... | i→editor c:copy v:paste x:del u/⇧u undo/redo g:box q:quit`) plus selection action hints
 - **Save/load:** `.dio` JSON export/import, round-trip tested
 - **Undo/redo** across all drawing operations
+
+## Copy to clipboard
+
+Press `c` or `Ctrl+C` inside the drawer to copy plain text:
+
+- **With a shape selected:** copies only that shape's tight bounding-box ASCII (`w×h`), without surrounding whitespace or other shapes.
+- **With nothing selected:** copies the entire canvas (same output as `i` / `doc:render_ascii`).
+
+Copy always writes to two targets:
+
+1. **System clipboard** via `pyro.clipboard.set_text(txt)` (available in pyro ≥ 0.8.1; skipped gracefully on older cores).
+2. **Plugin internal storage**, so pressing `v` or `Ctrl+V` immediately pastes the copied region into the active editor buffer via `pyro.buffer.insert`.
+
+The status bar reports the result explicitly:
+- `Copied (WxH) to clipboard` — written to both system clipboard and internal storage.
+- `Copied (WxH) — clipboard unavailable, Ctrl+V to paste` — stored internally and ready for `v` / `Ctrl+V`.
 
 ## Commands
 
@@ -32,14 +51,26 @@ The drawer is a real editor tab rendered in the terminal grid — same fonts, sa
 | --- | --- |
 | `ascii-drawer:new` | Open the diagram editor as a Workarea TUI tab |
 | `ascii-drawer:insert` | Render the diagram as text and insert it at the active editor cursor |
+| `ascii-drawer:copy` | Copy the selected shape (or full canvas) to clipboard & internal storage |
+| `ascii-drawer:paste` | Paste the last copied ASCII region into the active editor buffer |
 | `ascii-drawer:save` | Export the diagram to `.dio` JSON |
 | `ascii-drawer:open` | Load a diagram from `.dio` JSON |
 
 ## Controls
 
-- **Tools (`1`–`5` or click toolbar):** `1` Select, `2` Rect, `3` Line, `4` Arrow, `5` Text
-- **Mouse** (pyro ≥ 0.7.0): press = start/select, drag = preview/move, release = commit, wheel = pan
-- **Keyboard** (always available): arrows/`hjkl` move cursor, `Enter`/`Space` draw/commit/select, `u`/`Ctrl+Z` undo, `r`/`Ctrl+Y` redo, `x`/`Backspace` delete, `g` toggle box-drawing vs ASCII (`+ - |`), `i` insert into editor, `q`/`Esc` close
+| Action | Keys / Input |
+| --- | --- |
+| Tools | `1` Select, `2` Rect/Box, `3` Line, `4` Arrow, `5` Text (or click toolbar) |
+| Mouse (pyro ≥ 0.7.0) | Left press = start/select, drag = preview/move, release = commit, wheel = pan |
+| Move cursor | Arrow keys or `h` `j` `k` `l` |
+| Draw / Select / Commit | `Enter` or `Space` |
+| Copy selection / canvas | `c` or `Ctrl+C` |
+| Paste copied text to editor | `v` or `Ctrl+V` |
+| Insert whole canvas to editor | `i` |
+| Delete selected shape | `x` or `Backspace` |
+| Undo / Redo | `u` / `Ctrl+Z` (undo), `U` (Shift+U) / `r` / `Ctrl+Y` (redo) |
+| Toggle Box-drawing vs ASCII | `g` |
+| Cancel draw / Close tab | `Esc` / `q` |
 
 ## Running tests
 
@@ -47,6 +78,17 @@ The drawer is a real editor tab rendered in the terminal grid — same fonts, sa
 luajit tests/test_model.lua
 luajit tests/test_ui.lua
 ```
+
+## Changelog
+
+### 0.2.0
+- **Selection visibility:** selected shapes now render with reverse-video sky blue (`\x1b[7;38;2;90;200;255m`); mouse mode displays a subtle underlined/dot focus cue at the cursor cell instead of hiding it.
+- **Copy & paste:** added `c` / `Ctrl+C` (`M.copy_region` / `ascii-drawer:copy`) to copy either the selected shape's bounding box or the full canvas to `pyro.clipboard.set_text` (when available) and plugin internal storage, plus `v` / `Ctrl+V` (`ascii-drawer:paste`) to insert into the editor buffer.
+- **Discoverability:** added a permanent bottom hint bar, contextual `Selected #id — c:copy x:delete ...` status prompt, and `U` (Shift+U) redo binding.
+- **Tests:** added pure bbox/copy-region unit tests, UI copy/paste/selection-ANSI tests, and `tests/shot_ux.moon` E2E script.
+
+### 0.1.0
+- Initial release: Workarea TUI diagram editor, mouse/keyboard drawing, `.dio` JSON export/import, undo/redo, and headless LuaJIT test suite.
 
 ## License
 

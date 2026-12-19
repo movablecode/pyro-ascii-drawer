@@ -124,5 +124,53 @@ t(".dio JSON export and import roundtrip all 4 entity types", function()
     eq(bad_ok, false)
 end)
 
+t("shape_bbox and selected_bbox compute tight bounds for all shape types", function()
+    local doc = model.new_doc()
+    eq(doc:selected_bbox(), nil, "empty doc has nil selected_bbox")
+
+    local r = doc:add_rect(4, 2, 6, 3, "BOX")
+    local rb = doc:selected_bbox()
+    truthy(rb)
+    eq(rb.min_x, 4); eq(rb.min_y, 2); eq(rb.max_x, 9); eq(rb.max_y, 4)
+    eq(rb.w, 6); eq(rb.h, 3)
+
+    local ln = doc:add_line(10, 8, 6, 5, "hv")
+    local lb = doc:shape_bbox(ln.id)
+    eq(lb.min_x, 6); eq(lb.min_y, 5); eq(lb.max_x, 10); eq(lb.max_y, 8)
+    eq(lb.w, 5); eq(lb.h, 4)
+
+    local ar = doc:add_arrow(12, 2, 16, 4, { snap = false, elbow = "vh" })
+    local ab = doc:shape_bbox(ar.id)
+    eq(ab.min_x, 12); eq(ab.min_y, 2); eq(ab.max_x, 16); eq(ab.max_y, 4)
+    eq(ab.w, 5); eq(ab.h, 3)
+
+    local tx = doc:add_text(3, 9, "HELLO")
+    local tb = doc:shape_bbox(tx.id)
+    eq(tb.min_x, 3); eq(tb.min_y, 9); eq(tb.max_x, 7); eq(tb.max_y, 9)
+    eq(tb.w, 5); eq(tb.h, 1)
+
+    local empty_tx = doc:add_text(1, 1, "")
+    eq(doc:shape_bbox(empty_tx.id), nil, "empty text has nil bbox")
+
+    doc.selected_id = nil
+    eq(doc:selected_bbox(), nil, "cleared selection returns nil")
+end)
+
+t("render_shape_ascii extracts only selected shape bbox in unicode and ASCII", function()
+    local doc = model.new_doc()
+    local r1 = doc:add_rect(1, 1, 5, 3, "A")
+    local r2 = doc:add_rect(15, 1, 5, 3, "B")
+
+    local s1_uni, b1 = doc:render_shape_ascii(r1.id, { unicode = true })
+    eq(b1.w, 5); eq(b1.h, 3)
+    eq(s1_uni, "┌───┐\n│ A │\n└───┘")
+    eq(s1_uni:find("B", 1, true), nil, "must not include other shape")
+
+    local s2_asc, b2 = doc:render_shape_ascii(r2.id, { unicode = false })
+    eq(b2.w, 5); eq(b2.h, 3)
+    eq(s2_asc, "+---+\n| B |\n+---+")
+    eq(s2_asc:find("A", 1, true), nil, "must not include first shape")
+end)
+
 print(string.format("model tests: %d/%d passed", total - fails, total))
 os.exit(fails == 0 and 0 or 1)

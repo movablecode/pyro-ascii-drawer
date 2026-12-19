@@ -28,6 +28,7 @@ M._drag = nil
 M._kbd_draw = nil
 M._text_input = nil
 M._last_file = "diagram.dio"
+M._clipboard = nil
 
 local TOOL_LABELS = {
     { id = "select", key = "1", label = "[1:Sel]" },
@@ -36,6 +37,75 @@ local TOOL_LABELS = {
     { id = "arrow",  key = "4", label = "[4:Arrow]" },
     { id = "text",   key = "5", label = "[5:Text]" },
 }
+
+local HINT_LINE = "1:Sel 2:Box 3:Line 4:Arr 5:Txt | i→editor  c:copy  v:paste  x:del  u/⇧u undo/redo  g:box  q:quit"
+
+-- Display column count for UTF-8 strings containing ASCII + single-width BMP symbols (→, ⇧, —, ·).
+local function utf8_cols(s)
+    local n = 0
+    local i = 1
+    local len = #s
+    while i <= len do
+        local b = s:byte(i)
+        if b < 0x80 then i = i + 1
+        elseif b < 0xE0 then i = i + 2
+        elseif b < 0xF0 then i = i + 3
+        else i = i + 4
+        end
+        n = n + 1
+    end
+    return n
+end
+
+local function utf8_trunc(s, max_cols)
+    if max_cols <= 0 then return "", 0 end
+    local n = 0
+    local i = 1
+    local len = #s
+    while i <= len and n < max_cols do
+        local b = s:byte(i)
+        if b < 0x80 then i = i + 1
+        elseif b < 0xE0 then i = i + 2
+        elseif b < 0xF0 then i = i + 3
+        else i = i + 4
+        end
+        n = n + 1
+    end
+    return s:sub(1, i - 1), n
+end
+
+local function selection_status(id)
+    if M._mouse_ok then
+        return string.format("Selected #%d — c:copy  x:delete  drag:move", id)
+    end
+    return string.format("Selected #%d — c:copy  x:delete", id)
+end
+
+-- Pure function: extract ASCII text + dimensions for the current selection bbox,
+-- or the full canvas when nothing is selected.
+-- Returns: txt, w, h, scope ("selection" | "canvas" | "empty"), bbox
+function M.copy_region(doc, opts)
+    if not doc then return "", 0, 0, "empty", nil end
+    opts = opts or {}
+    local unicode = opts.unicode
+    if unicode == nil then unicode = M._unicode end
+    local bbox = doc:selected_bbox()
+    if bbox then
+        local txt = doc:render_shape_ascii(doc.selected_id, { unicode = unicode })
+        if #txt > 0 then
+            return txt, bbox.w, bbox.h, "selection", bbox
+        end
+    end
+    local g = doc:render_grid({ unicode = unicode })
+    if not g.min_x then
+        return "", 0, 0, "empty", nil
+    end
+    local txt = doc:render_ascii({ unicode = unicode })
+    local w = g.max_x - g.min_x + 1
+    local h = g.max_y - g.min_y + 1
+    local full_bbox = { min_x = g.min_x, min_y = g.min_y, max_x = g.max_x, max_y = g.max_y, w = w, h = h }
+    return txt, w, h, "canvas", full_bbox
+end
 
 local function ensure_doc()
     if not M._doc and model then
@@ -81,15 +151,17 @@ M._draw = function()
     if not M._term_id or not pyro or not pyro.term or not pyro.term.write then return end
     local doc = ensure_doc()
     local cols = math.max(20, M._cols)
-    local rows = math.max(6, M._rows)
+    local rows = math.max(7, M._rows)
     local out = {}
     out[#out + 1] = "\x1b[2J\x1b[H"
 
     -- Row 1: Toolbar
     local bar = {}
+    local tb_plain = {}
     for _, t in ipairs(TOOL_LABELS) do
+        tb_plain[#tb_plain + 1] = t.label
         if M._tool == t.id then
-            bar[#bar + 1] = "\x1b[7;36m" .. t.label .. "\x1b[0m"
+            bar[#bar + 1] = "\x1b[7;36m" .. t.label .. "\x1b[0;48;5;236;38;5;252m"
         else
             bar[#bar + 1] = t.label
         end
@@ -97,12 +169,13 @@ M._draw = function()
     local mode_tag = M._unicode and "[Box]" or "[ASCII]"
     local mouse_tag = M._mouse_ok and "[Mouse]" or "[mouse unavailable]"
     local tb = table.concat(bar, " ") .. "  " .. mode_tag .. "  " .. mouse_tag
-    out[#out + 1] = "\x1b[1;1H\x1b[48;5;236;38;5;252m" .. tb .. string.rep(" ", math.max(0, cols - #tb)) .. "\x1b[0m"
+    local tb_vis_w = utf8_cols(table.concat(tb_plain, " ") .. "  " .. mode_tag .. "  " .. mouse_tag)
+    out[#out + 1] = "\x1b[1;1H\x1b[48;5;236;38;5;252m" .. tb .. string.rep(" ", math.max(0, cols - tb_vis_w)) .. "\x1b[0m"
 
-    -- Rows 2..rows-1: Canvas
+    -- Rows 2..rows-2: Canvas
     local preview = make_preview_shape()
     local grid = doc:render_grid({ unicode = M._unicode, preview = preview })
-    local canvas_h = rows - 2
+    local canvas_h = rows - 3
     for sy = 1, canvas_h do
         local cy = sy + M._pan_y
         local row_buf = { string.format("\x1b[%d;1H", sy + 1) }
@@ -118,9 +191,18 @@ M._draw = function()
             elseif is_cur and not M._mouse_ok then
                 if sel_open then row_buf[#row_buf + 1] = "\x1b[0m"; sel_open = false end
                 row_buf[#row_buf + 1] = "\x1b[7m" .. ch .. "\x1b[0m"
+            elseif is_cur and M._mouse_ok then
+                if sel_open then row_buf[#row_buf + 1] = "\x1b[0m"; sel_open = false end
+                if c and c.selected then
+                    row_buf[#row_buf + 1] = "\x1b[4;7;38;2;90;200;255m" .. ch .. "\x1b[0m"
+                elseif ch == " " then
+                    row_buf[#row_buf + 1] = "\x1b[4;38;5;244m" .. (M._unicode and "·" or ".") .. "\x1b[0m"
+                else
+                    row_buf[#row_buf + 1] = "\x1b[4m" .. ch .. "\x1b[0m"
+                end
             elseif c and c.selected then
                 if not sel_open then
-                    row_buf[#row_buf + 1] = "\x1b[38;2;90;200;255m"
+                    row_buf[#row_buf + 1] = "\x1b[7;38;2;90;200;255m"
                     sel_open = true
                 end
                 row_buf[#row_buf + 1] = ch
@@ -133,7 +215,7 @@ M._draw = function()
         out[#out + 1] = table.concat(row_buf)
     end
 
-    -- Row rows: Status bar
+    -- Row rows-1: Status bar
     local status_str
     if M._text_input then
         status_str = string.format("TEXT (%d,%d): %s_  [Enter=Commit Esc=Cancel]",
@@ -141,12 +223,17 @@ M._draw = function()
     else
         local mouse_note = M._mouse_ok and "" or " | mouse unavailable"
         local msg = (M._status ~= "" and (" | " .. M._status) or "")
-        status_str = string.format("Tool:%s | Shapes:%d | Cur:(%d,%d) Pan:(%d,%d)%s%s | u:Undo r:Redo g:Box/ASCII i:Insert q:Quit",
+        status_str = string.format("Tool:%s | Shapes:%d | Cur:(%d,%d) Pan:(%d,%d)%s%s",
             M._tool, #doc.shapes, M._cursor_x, M._cursor_y, M._pan_x, M._pan_y, mouse_note, msg)
     end
-    if #status_str > cols then status_str = status_str:sub(1, cols) end
+    local st_fit, st_w = utf8_trunc(status_str, cols)
     out[#out + 1] = string.format("\x1b[%d;1H\x1b[48;5;236;38;5;250m%s%s\x1b[0m",
-        rows, status_str, string.rep(" ", math.max(0, cols - #status_str)))
+        rows - 1, st_fit, string.rep(" ", math.max(0, cols - st_w)))
+
+    -- Row rows: Permanent hint bar
+    local hint_fit, hint_w = utf8_trunc(HINT_LINE, cols)
+    out[#out + 1] = string.format("\x1b[%d;1H\x1b[48;5;234;38;5;248m%s%s\x1b[0m",
+        rows, hint_fit, string.rep(" ", math.max(0, cols - hint_w)))
 
     pyro.term.write(M._term_id, table.concat(out))
 end
@@ -203,7 +290,7 @@ M._on_mouse = function(ev)
             end
             return
         end
-        if row >= M._rows then return end
+        if row >= M._rows - 1 then return end
 
         local cx, cy = screen_to_canvas(col, row)
         M._cursor_x, M._cursor_y = cx, cy
@@ -221,7 +308,7 @@ M._on_mouse = function(ev)
                     last_y = cy,
                     moved = false,
                 }
-                M._status = "Selected #" .. tostring(hit)
+                M._status = selection_status(hit)
             else
                 M._drag = nil
                 M._status = "Cleared selection"
@@ -328,7 +415,7 @@ local function handle_single_key(key)
     elseif key == "ENTER" or key == " " then
         if M._tool == "select" then
             doc.selected_id = doc:hit_test(M._cursor_x, M._cursor_y)
-            M._status = doc.selected_id and ("Selected #" .. doc.selected_id) or "No shape at cursor"
+            M._status = doc.selected_id and selection_status(doc.selected_id) or "No shape at cursor"
         elseif M._tool == "text" then
             M._text_input = { x = M._cursor_x, y = M._cursor_y, buf = "" }
             M._status = "Type text + Enter"
@@ -341,8 +428,14 @@ local function handle_single_key(key)
         end
     elseif key == "u" or key == "CTRL_Z" then
         M._status = doc:undo() and "Undo" or "Nothing to undo"
-    elseif key == "r" or key == "CTRL_Y" then
+    elseif key == "r" or key == "U" or key == "CTRL_Y" then
         M._status = doc:redo() and "Redo" or "Nothing to redo"
+    elseif key == "c" or key == "CTRL_C" then
+        M.cmd_copy()
+        return
+    elseif key == "v" or key == "CTRL_V" then
+        M.cmd_paste()
+        return
     elseif key == "x" or key == "BACKSPACE" then
         if doc.selected_id and doc:delete_shape(doc.selected_id) then
             M._status = "Deleted"
@@ -384,6 +477,10 @@ M._on_input = function(_tid, bytes)
             handle_single_key("ENTER"); i = i + 1
         elseif b == 127 or b == 8 then
             handle_single_key("BACKSPACE"); i = i + 1
+        elseif b == 3 then
+            handle_single_key("CTRL_C"); i = i + 1
+        elseif b == 22 then
+            handle_single_key("CTRL_V"); i = i + 1
         elseif b == 26 then
             handle_single_key("CTRL_Z"); i = i + 1
         elseif b == 25 then
@@ -435,6 +532,57 @@ function M.cmd_new()
     return tid
 end
 
+local function insert_into_buffer(txt, ok_msg)
+    if pyro and pyro.buffer and type(pyro.buffer.insert) == "function" then
+        pyro.buffer.insert(txt)
+        M._status = ok_msg
+        M._draw()
+        return true
+    elseif pyro and type(pyro.insert) == "function" then
+        pyro.insert(txt)
+        M._status = ok_msg
+        M._draw()
+        return true
+    else
+        M._status = "pyro.buffer.insert unavailable"
+        M._draw()
+        return false
+    end
+end
+
+function M.cmd_copy()
+    local doc = ensure_doc()
+    local txt, w, h = M.copy_region(doc, { unicode = M._unicode })
+    if #txt == 0 then
+        M._status = "Nothing to copy"
+        M._draw()
+        return false, ""
+    end
+    M._clipboard = txt
+    local clip_ok = false
+    if pyro and pyro.clipboard and type(pyro.clipboard.set_text) == "function" then
+        local ok = pcall(pyro.clipboard.set_text, txt)
+        clip_ok = ok and true or false
+    end
+    if clip_ok then
+        M._status = string.format("Copied (%dx%d) to clipboard", w, h)
+    else
+        M._status = string.format("Copied (%dx%d) — clipboard unavailable, Ctrl+V to paste", w, h)
+    end
+    M._draw()
+    return true, txt
+end
+
+function M.cmd_paste()
+    local txt = M._clipboard
+    if not txt or #txt == 0 then
+        M._status = "Nothing copied — press c first"
+        M._draw()
+        return false
+    end
+    return insert_into_buffer(txt, "Pasted into buffer")
+end
+
 function M.cmd_insert()
     local doc = ensure_doc()
     local txt = doc:render_ascii({ unicode = M._unicode })
@@ -443,19 +591,7 @@ function M.cmd_insert()
         M._draw()
         return false
     end
-    if pyro and pyro.buffer and type(pyro.buffer.insert) == "function" then
-        pyro.buffer.insert(txt)
-        M._status = "Inserted into buffer"
-    elseif pyro and type(pyro.insert) == "function" then
-        pyro.insert(txt)
-        M._status = "Inserted into buffer"
-    else
-        M._status = "pyro.buffer.insert unavailable"
-        M._draw()
-        return false
-    end
-    M._draw()
-    return true
+    return insert_into_buffer(txt, "Inserted into buffer")
 end
 
 function M.cmd_save(path)
@@ -502,6 +638,8 @@ end
 if pyro and type(pyro.command) == "function" then
     pyro.command("new",    function() M.cmd_new() end,    "ASCII Drawer: New / Open Workarea")
     pyro.command("insert", function() M.cmd_insert() end, "ASCII Drawer: Insert ASCII at Cursor")
+    pyro.command("copy",   function() M.cmd_copy() end,   "ASCII Drawer: Copy Selection / Canvas")
+    pyro.command("paste",  function() M.cmd_paste() end,  "ASCII Drawer: Paste Copied ASCII to Buffer")
     pyro.command("save",   function(arg) M.cmd_save(arg) end, "ASCII Drawer: Save .dio JSON")
     pyro.command("open",   function(arg) M.cmd_open(arg) end, "ASCII Drawer: Open .dio JSON")
 end

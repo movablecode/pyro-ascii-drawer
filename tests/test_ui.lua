@@ -31,6 +31,7 @@ local function make_mock(opts)
         mouse_subs = 0,
         on_mouse_cb = nil,
         inserted = {},
+        clipboard = {},
         commands = {},
         next_tid = 1,
     }
@@ -74,6 +75,13 @@ local function make_mock(opts)
             mock.commands[name] = { fn = fn, desc = desc }
         end,
     }
+    if not opts.no_clipboard then
+        mock.pyro.clipboard = {
+            set_text = function(txt)
+                mock.clipboard[#mock.clipboard + 1] = txt
+            end,
+        }
+    end
     return mock
 end
 
@@ -193,6 +201,141 @@ t("ASCII fallback toggle (g) and close (q)", function()
     M._on_input(M._term_id, "q")
     eq(mock.closes, 1)
     eq(M._term_id, nil)
+end)
+
+t("M.copy_region pure function extracts selected bbox or full canvas", function()
+    local M = load_ui()
+    local model = require("model")
+    local doc = model.new_doc()
+
+    local empty_txt, ew, eh, escope = M.copy_region(doc)
+    eq(empty_txt, ""); eq(ew, 0); eq(eh, 0); eq(escope, "empty")
+
+    local r1 = doc:add_rect(2, 2, 5, 3, "A")
+    local r2 = doc:add_rect(12, 2, 5, 3, "B")
+    doc.selected_id = r1.id
+
+    local sel_txt, sw, sh, sscope, sbbox = M.copy_region(doc, { unicode = true })
+    eq(sscope, "selection")
+    eq(sw, 5); eq(sh, 3)
+    eq(sbbox.min_x, 2); eq(sbbox.min_y, 2)
+    eq(sel_txt, "┌───┐\n│ A │\n└───┘")
+    eq(sel_txt:find("B", 1, true), nil)
+
+    local sel_asc = M.copy_region(doc, { unicode = false })
+    eq(sel_asc, "+---+\n| A |\n+---+")
+
+    -- Nothing selected -> full canvas (same as doc:render_ascii)
+    doc.selected_id = nil
+    local full_txt, fw, fh, fscope = M.copy_region(doc, { unicode = true })
+    eq(fscope, "canvas")
+    eq(fw, 15); eq(fh, 3)
+    eq(full_txt, doc:render_ascii({ unicode = true }))
+    truthy(full_txt:find("A", 1, true))
+    truthy(full_txt:find("B", 1, true))
+end)
+
+t("selection visibility emits reverse video and mouse cursor emits subtle underline", function()
+    local M, mock = load_ui()
+    M.cmd_new()
+    -- Put cursor on empty cell (1,1) while mouse mode is active
+    M._cursor_x, M._cursor_y = 1, 1
+    M._doc:add_rect(5, 5, 4, 3, "") -- auto-selected
+    M._draw()
+    local frame = mock.writes[#mock.writes].data
+    -- Selected shape cells must use reverse video + sky blue
+    truthy(frame:find("\x1b[7;38;2;90;200;255m", 1, true), "selected shape missing reverse sky-blue ANSI")
+    -- Mouse-mode cursor on empty cell must use subtle underline/dot, NOT plain block reverse \x1b[7m
+    truthy(frame:find("\x1b[4;38;5;244m·\x1b[0m", 1, true), "mouse cursor missing subtle underline dot")
+    eq(frame:find("\x1b[7m ", 1, true), nil, "mouse mode must not render block reverse cursor on empty cell")
+
+    -- Non-mouse mode still renders block cursor
+    local M2, mock2 = load_ui({ no_mouse = true })
+    M2.cmd_new()
+    local frame2 = mock2.writes[#mock2.writes].data
+    truthy(frame2:find("\x1b[7m \x1b[0m", 1, true), "keyboard-only mode should show block cursor")
+end)
+
+t("c and Ctrl+C copy to pyro.clipboard + internal buffer; v and Ctrl+V paste into editor", function()
+    local M, mock = load_ui()
+    M.cmd_new()
+    local r1 = M._doc:add_rect(1, 1, 5, 3, "X")
+    local r2 = M._doc:add_rect(10, 1, 5, 3, "Y")
+    M._doc.selected_id = r1.id
+
+    -- Press 'c' with pyro.clipboard available
+    M._on_input(M._term_id, "c")
+    eq(#mock.clipboard, 1)
+    eq(mock.clipboard[1], "┌───┐\n│ X │\n└───┘")
+    eq(M._clipboard, mock.clipboard[1])
+    truthy(M._status:find("Copied (5x3) to clipboard", 1, true), "unexpected status: " .. M._status)
+
+    -- Press 'v' to paste into editor buffer
+    M._on_input(M._term_id, "v")
+    eq(#mock.inserted, 1)
+    eq(mock.inserted[1], "┌───┐\n│ X │\n└───┘")
+    truthy(M._status:find("Pasted into buffer", 1, true))
+
+    -- Clear selection and press Ctrl+C (\x03) -> copies entire canvas
+    M._doc.selected_id = nil
+    M._on_input(M._term_id, "\x03")
+    eq(#mock.clipboard, 2)
+    truthy(mock.clipboard[2]:find("X", 1, true))
+    truthy(mock.clipboard[2]:find("Y", 1, true))
+    truthy(M._status:find("Copied (14x3) to clipboard", 1, true), "unexpected canvas status: " .. M._status)
+
+    -- Press Ctrl+V (\x16) -> pastes full canvas
+    M._on_input(M._term_id, "\x16")
+    eq(#mock.inserted, 2)
+    eq(mock.inserted[2], mock.clipboard[2])
+end)
+
+t("copy gracefully degrades when pyro.clipboard is unavailable and still pastes via Ctrl+V", function()
+    local M, mock = load_ui({ no_clipboard = true })
+    M.cmd_new()
+    -- Copy on empty canvas
+    M._on_input(M._term_id, "c")
+    eq(M._status, "Nothing to copy")
+    -- Paste before anything copied
+    M._on_input(M._term_id, "v")
+    eq(#mock.inserted, 0)
+    truthy(M._status:find("Nothing copied", 1, true))
+
+    -- Draw 3x2 rect and copy
+    M._doc:add_rect(1, 1, 3, 2, "")
+    M._on_input(M._term_id, "c")
+    eq(M._status, "Copied (3x2) — clipboard unavailable, Ctrl+V to paste")
+    eq(M._clipboard, "┌─┐\n└─┘")
+
+    -- Paste via Ctrl+V still inserts into editor buffer
+    M._on_input(M._term_id, "\x16")
+    eq(#mock.inserted, 1)
+    eq(mock.inserted[1], "┌─┐\n└─┘")
+end)
+
+t("permanent hint line, selection status hints, and Shift+U redo", function()
+    local M, mock = load_ui()
+    M.cmd_new()
+    local frame = mock.writes[#mock.writes].data
+    truthy(frame:find("1:Sel 2:Box 3:Line 4:Arr 5:Txt", 1, true), "missing tool hints")
+    truthy(frame:find("i→editor", 1, true), "missing insert hint")
+    truthy(frame:find("c:copy", 1, true), "missing copy hint")
+    truthy(frame:find("v:paste", 1, true), "missing paste hint")
+    truthy(frame:find("u/⇧u undo/redo", 1, true), "missing undo/redo hint")
+
+    local r = M._doc:add_rect(5, 5, 4, 3, "S")
+    -- Select via mouse click on (5, 6) -> canvas (5, 5)
+    mock.on_mouse_cb({ type = "press", col = 5, row = 6, button = "left" })
+    truthy(M._status:find("Selected #" .. r.id, 1, true), "missing selected id: " .. M._status)
+    truthy(M._status:find("c:copy", 1, true), "missing c:copy in selection status: " .. M._status)
+    truthy(M._status:find("x:delete", 1, true), "missing x:delete in selection status: " .. M._status)
+    truthy(M._status:find("drag:move", 1, true), "missing drag:move in selection status: " .. M._status)
+
+    -- Undo with 'u' and redo with Shift+U ('U')
+    M._on_input(M._term_id, "u")
+    eq(#M._doc.shapes, 0)
+    M._on_input(M._term_id, "U")
+    eq(#M._doc.shapes, 1)
 end)
 
 print(string.format("ui tests: %d/%d passed", total - fails, total))
