@@ -2,6 +2,8 @@
 
 **Draw ASCII diagrams inside the editor: boxes, arrows, and lines on a grid, finished as plain text — an ASCIIFlow-benchmark plugin.**
 
+![ascii-drawer screenshot](docs/screenshot.png)
+
 pyro-ascii-drawer is a lazy-load plugin for [pyro](https://github.com/movablecode/pyro) that opens a diagram editor as a **Workarea TUI tab** inside the editor. You draw boxes, lines, arrows, and text on a grid with mouse or keyboard, then drop the result into any file as plain ASCII text — no image files, no external drawing app, no jumps to the browser.
 
 Built for engineering artifacts that belong in text: **data-flow diagrams, system/architecture structure charts, and screen wireframes** — the stuff you'd otherwise sketch in ASCIIFlow and paste into a README, design doc, or code comment. It is a faithful clone of [ASCIIFlow](https://github.com/lewish/asciiflow/)'s core workflow, including its `.dio` JSON save format (`{ "entities": [...] }`), so diagrams can move between the two.
