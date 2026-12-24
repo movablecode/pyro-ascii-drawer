@@ -6,6 +6,7 @@
   min_pyro: "0.7.0"
   entry: "init.lua"
   vm: "main"
+  standalone: true
 
   activation: {
     on_command: {
